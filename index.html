@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Forza-Style First Person Highway</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #000;
+    overflow: hidden;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #fff;
+  }
+  #hud {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    background: rgba(0,0,0,0.5);
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 14px;
+  }
+  #hud span.value {
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="hud">
+  Speed: <span class="value" id="speedText">0</span> km/h<br>
+  RPM: <span class="value" id="rpmText">800</span><br>
+  Gear: <span class="value" id="gearText">D</span><br>
+  Signals: <span class="value" id="signalText">Off</span><br>
+  Controls: W/S = throttle/brake, A/D = steer, Z/X = signals
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener("resize", resize);
+
+// HUD elements
+const speedEl = document.getElementById("speedText");
+const rpmEl = document.getElementById("rpmText");
+const gearEl = document.getElementById("gearText");
+const signalEl = document.getElementById("signalText");
+
+// State
+const keys = {};
+document.addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+document.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+let speed = 0;          // km/h
+let rpm = 800;
+let gear = "D";
+let steering = 0;       // -1..1
+let steeringAngle = 0;  // visual wheel angle
+let laneOffset = 0;     // horizontal offset of car relative to center
+let roadScroll = 0;     // vertical scroll
+
+let leftSignal = false;
+let rightSignal = false;
+let signalBlink = false;
+let signalTimer = 0;
+
+// Traffic cars
+const lanes = [-1.5, -0.5, 0.5, 1.5]; // lane positions relative to center
+const traffic = [];
+
+function spawnTrafficCar() {
+  const lane = lanes[Math.floor(Math.random() * lanes.length)];
+  const dist = Math.random() * 200 + 200; // distance ahead
+  const car = {
+    lane,
+    z: dist,
+    speed: 60 + Math.random() * 60 // km/h
+  };
+  traffic.push(car);
+}
+
+// spawn initial traffic
+for (let i = 0; i < 8; i++) spawnTrafficCar();
+
+// Physics
+function update(dt) {
+  // Throttle / brake
+  if (keys["w"]) speed += 80 * dt;
+  if (keys["s"]) speed -= 120 * dt;
+
+  // Drag
+  speed -= speed * 0.4 * dt;
+  speed = Math.max(0, Math.min(260, speed));
+
+  // RPM
+  rpm = 800 + speed * 35;
+  rpm = Math.min(rpm, 7500);
+
+  // Steering input
+  if (keys["a"]) steering -= 3 * dt;
+  if (keys["d"]) steering += 3 * dt;
+  steering = Math.max(-1, Math.min(1, steering));
+  steering *= 0.9; // auto-center
+
+  // Lane offset (car moves horizontally)
+  laneOffset += steering * speed * 0.0008 * dt * 60;
+  laneOffset = Math.max(-2.2, Math.min(2.2, laneOffset));
+
+  // Visual steering wheel angle
+  steeringAngle = steering * 35;
+
+  // Road scroll
+  roadScroll += speed * dt * 0.5;
+
+  // Signals
+  if (keys["z"]) leftSignal = true, rightSignal = false;
+  if (keys["x"]) rightSignal = true, leftSignal = false;
+  if (!keys["z"] && !keys["x"] && !leftSignal && !rightSignal) {
+    // nothing
+  }
+
+  // Turn off signals with both pressed
+  if (keys["z"] && keys["x"]) {
+    leftSignal = false;
+    rightSignal = false;
+  }
+
+  signalTimer += dt;
+  if (signalTimer > 0.5) {
+    signalTimer = 0;
+    signalBlink = !signalBlink;
+  }
+
+  // Traffic update
+  for (const car of traffic) {
+    const relSpeed = (car.speed - speed); // km/h
+    car.z += relSpeed * dt * 0.3; // move relative to player
+
+    if (car.z < 10) {
+      // passed behind, respawn ahead
+      car.lane = lanes[Math.floor(Math.random() * lanes.length)];
+      car.z = 200 + Math.random() * 200;
+      car.speed = 60 + Math.random() * 60;
+    }
+  }
+
+  // HUD
+  speedEl.textContent = speed.toFixed(0);
+  rpmEl.textContent = rpm.toFixed(0);
+  gearEl.textContent = gear;
+  if (leftSignal && signalBlink && !rightSignal) signalEl.textContent = "Left";
+  else if (rightSignal && signalBlink && !leftSignal) signalEl.textContent = "Right";
+  else if (leftSignal && rightSignal && signalBlink) signalEl.textContent = "Hazard";
+  else signalEl.textContent = "Off";
+}
+
+// Rendering helpers
+function drawRoad() {
+  const w = canvas.width;
+  const h = canvas.height;
+  const horizon = h * 0.45;
+
+  // Sky
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, horizon);
+  skyGrad.addColorStop(0, "#050816");
+  skyGrad.addColorStop(1, "#202840");
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, w, horizon);
+
+  // Ground
+  const groundGrad = ctx.createLinearGradient(0, horizon, 0, h);
+  groundGrad.addColorStop(0, "#202020");
+  groundGrad.addColorStop(1, "#050505");
+  ctx.fillStyle = groundGrad;
+  ctx.fillRect(0, horizon, w, h - horizon);
+
+  // Road perspective
+  const roadWidthTop = w * 0.12;
+  const roadWidthBottom = w * 0.9;
+  const centerX = w / 2 + laneOffset * (w * 0.08);
+
+  ctx.fillStyle = "#303030";
+  ctx.beginPath();
+  ctx.moveTo(centerX - roadWidthTop / 2, horizon);
+  ctx.lineTo(centerX + roadWidthTop / 2, horizon);
+  ctx.lineTo(centerX + roadWidthBottom / 2, h);
+  ctx.lineTo(centerX - roadWidthBottom / 2, h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Lane lines
+  const laneCount = 4;
+  for (let i = -laneCount/2 + 1; i < laneCount/2; i++) {
+    const lanePos = i / (laneCount/2) * 0.5; // -0.5..0.5
+    const xTop = centerX + lanePos * roadWidthTop;
+    const xBottom = centerX + lanePos * roadWidthBottom;
+
+    ctx.strokeStyle = "#ffffff88";
+    ctx.lineWidth = 2;
+
+    const segmentLength = 40;
+    const spacing = 40;
+    for (let y = 0; y < h; y += segmentLength + spacing) {
+      const t1 = (y + (roadScroll % (segmentLength + spacing))) / h;
+      const t2 = (y + segmentLength + (roadScroll % (segmentLength + spacing))) / h;
+      if (t2 < 0 || t1 > 1) continue;
+
+      const yy1 = horizon + (h - horizon) * t1;
+      const yy2 = horizon + (h - horizon) * t2;
+
+      const xx1 = xTop + (xBottom - xTop) * t1;
+      const xx2 = xTop + (xBottom - xTop) * t2;
+
+      ctx.beginPath();
+      ctx.moveTo(xx1, yy1);
+      ctx.lineTo(xx2, yy2);
+      ctx.stroke();
+    }
+  }
+
+  // Road edges
+  ctx.strokeStyle = "#f0f0f0";
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(centerX - roadWidthTop / 2, horizon);
+  ctx.lineTo(centerX - roadWidthBottom / 2, h);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(centerX + roadWidthTop / 2, horizon);
+  ctx.lineTo(centerX + roadWidthBottom / 2, h);
+  ctx.stroke();
+}
+
+function projectCar(lane, z) {
+  const w = canvas.width;
+  const h = canvas.height;
+  const horizon = h * 0.45;
+  const centerX = w / 2 + laneOffset * (w * 0.08);
+
+  const roadWidthTop = w * 0.12;
+  const roadWidthBottom = w * 0.9;
+
+  const t = Math.max(0, Math.min(1, 1 - z / 300)); // 0 far, 1 near
+  const roadWidthAtT = roadWidthTop + (roadWidthBottom - roadWidthTop) * t;
+  const x = centerX + lane * (roadWidthAtT / 4);
+  const y = horizon + (h - horizon) * t;
+
+  const size = 40 + 80 * t;
+  return { x, y, size };
+}
+
+function drawTraffic() {
+  for (const car of traffic) {
+    if (car.z <= 0 || car.z > 400) continue;
+    const p = projectCar(car.lane, car.z);
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.fillStyle = "#ff3333";
+    ctx.beginPath();
+    ctx.roundRect(-p.size * 0.35, -p.size * 0.8, p.size * 0.7, p.size * 1.2, 6);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawCockpit() {
+  const w = canvas.width;
+  const h = canvas.height;
+
+  // Dash background
+  const dashHeight = h * 0.32;
+  ctx.fillStyle = "#050608ee";
+  ctx.fillRect(0, h - dashHeight, w, dashHeight);
+
+  // Steering wheel
+  const wheelRadius = dashHeight * 0.55;
+  const wheelX = w / 2;
+  const wheelY = h - dashHeight * 0.15;
+
+  ctx.save();
+  ctx.translate(wheelX, wheelY);
+  ctx.rotate(steeringAngle * Math.PI / 180);
+
+  ctx.lineWidth = 18;
+  ctx.strokeStyle = "#222";
+  ctx.beginPath();
+  ctx.arc(0, 0, wheelRadius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = "#444";
+  ctx.beginPath();
+  ctx.arc(0, 0, wheelRadius * 0.7, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = "#111";
+  ctx.beginPath();
+  ctx.arc(0, 0, wheelRadius * 0.35, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#888";
+  ctx.fillRect(-wheelRadius * 0.7, -10, wheelRadius * 1.4, 20);
+  ctx.fillRect(-10, -wheelRadius * 0.7, 20, wheelRadius * 1.4);
+
+  ctx.restore();
+
+  // Digital dash
+  const dashTop = h - dashHeight;
+  ctx.fillStyle = "#111822";
+  ctx.fillRect(w * 0.1, dashTop + dashHeight * 0.1, w * 0.8, dashHeight * 0.35);
+
+  ctx.fillStyle = "#0af";
+  ctx.font = `${dashHeight * 0.18}px system-ui`;
+  ctx.textAlign = "left";
+  ctx.fillText(`${speed.toFixed(0)} km/h`, w * 0.12, dashTop + dashHeight * 0.3);
+
+  ctx.fillStyle = "#fff";
+  ctx.font = `${dashHeight * 0.12}px system-ui`;
+  ctx.fillText(`RPM ${rpm.toFixed(0)}`, w * 0.12, dashTop + dashHeight * 0.42);
+
+  ctx.textAlign = "right";
+  ctx.fillText(`Gear ${gear}`, w * 0.88, dashTop + dashHeight * 0.3);
+
+  // Signals
+  const leftOn = leftSignal && signalBlink;
+  const rightOn = rightSignal && signalBlink;
+
+  ctx.textAlign = "center";
+  ctx.font = `${dashHeight * 0.1}px system-ui`;
+
+  ctx.fillStyle = leftOn ? "#4cff4c" : "#555";
+  ctx.fillText("◀", w * 0.4, dashTop + dashHeight * 0.42);
+
+  ctx.fillStyle = rightOn ? "#4cff4c" : "#555";
+  ctx.fillText("▶", w * 0.6, dashTop + dashHeight * 0.42);
+}
+
+// Main loop
+let lastTime = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  update(dt);
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawRoad();
+  drawTraffic();
+  drawCockpit();
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+
+</body>
+</html>
